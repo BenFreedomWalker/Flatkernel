@@ -73,9 +73,13 @@ int21_handler:
     lodsb
     cmp al, '$'
     je .string_done
+    push ds
+    push si
     mov ah, 0Eh
     xor bh, bh
     int 10h
+    pop si
+    pop ds
     jmp .next_char
 .string_done:
     mov al, '$'
