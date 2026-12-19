@@ -1,5 +1,7 @@
-; Flatkernel real-mode kernel
-; Loaded at physical address 0x10000, with CS=DS=0x1000.
+; Flatkernel DOS kernel core
+; 16-bit real mode. Loaded at physical 10000h (segment 1000h, offset 0).
+; This file contains kernel services only; the command interpreter and
+; utilities belong in Flatcore.
 
 format binary
 use16
@@ -9,165 +11,83 @@ start:
     cli
     mov ax, cs
     mov ds, ax
-    mov es, ax
     mov ss, ax
-    mov sp, 0xFFFE
-    sti
+    mov sp, 0FFFEh
     cld
 
-    mov si, banner
-    call puts
-    mov si, help_hint
-    call puts
+    ; Install the DOS API entry point at interrupt vector 21h.
+    xor ax, ax
+    mov es, ax
+    mov word [es:21h*4], int21_handler
+    mov ax, cs
+    mov word [es:21h*4+2], ax
 
-.command_loop:
-    mov si, prompt
-    call puts
-    mov di, input_buffer
-    xor cx, cx
+    sti
 
-.read_key:
-    xor ah, ah
-    int 0x16
-    cmp al, 13
-    je .line_done
-    cmp al, 8
-    je .backspace
-    cmp al, 32
-    jb .read_key
-    cmp cx, 63
-    jae .read_key
-    stosb
-    inc cx
-    mov ah, 0x0E
-    mov bh, 0
-    int 0x10
-    jmp .read_key
+.kernel_idle:
+    hlt
+    jmp .kernel_idle
 
-.backspace:
-    test cx, cx
-    jz .read_key
-    dec di
-    dec cx
-    mov ah, 0x0E
-    mov al, 8
-    int 0x10
-    mov al, ' '
-    int 0x10
-    mov al, 8
-    int 0x10
-    jmp .read_key
+; ---------------------------------------------------------------------------
+; INT 21h - initial DOS character services
+;
+; AH=02h  Write character in DL. Returns character in AL.
+; AH=09h  Write DS:DX string terminated by '$'. Returns AL='$'.
+; Other functions return AX=0001h and CF=1 (invalid function).
+;
+; The interrupt frame is left intact for IRET. All general registers except
+; AX are preserved; AX and CF carry the function result.
+; ---------------------------------------------------------------------------
 
-.line_done:
-    mov al, 0
-    stosb
-    call newline
-    mov si, input_buffer
-    call uppercase
+int21_handler:
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    push bp
+    push ds
+    push es
 
-    mov si, input_buffer
-    mov di, cmd_help
-    call strcmp
-    jc .do_help
+    cmp ah, 02h
+    je .write_char
+    cmp ah, 09h
+    je .write_string
 
-    mov si, input_buffer
-    mov di, cmd_ver
-    call strcmp
-    jc .do_ver
-
-    mov si, input_buffer
-    mov di, cmd_cls
-    call strcmp
-    jc .do_cls
-
-    mov si, input_buffer
-    mov di, cmd_reboot
-    call strcmp
-    jc .do_reboot
-
-    cmp byte [input_buffer], 0
-    je .command_loop
-    mov si, unknown_msg
-    call puts
-    jmp .command_loop
-
-.do_help:
-    mov si, help_text
-    call puts
-    jmp .command_loop
-
-.do_ver:
-    mov si, version_text
-    call puts
-    jmp .command_loop
-
-.do_cls:
-    mov ax, 0x0003
-    int 0x10
-    jmp .command_loop
-
-.do_reboot:
-    int 0x19
-    jmp .command_loop
-
-puts:
-    lodsb
-    test al, al
-    jz .done
-    mov ah, 0x0E
-    mov bh, 0
-    int 0x10
-    jmp puts
-.done:
-    ret
-
-newline:
-    mov si, crlf
-    jmp puts
-
-uppercase:
-    lodsb
-    test al, al
-    jz .upper_done
-    cmp al, 'a'
-    jb uppercase
-    cmp al, 'z'
-    ja uppercase
-    sub byte [si-1], 32
-    jmp uppercase
-.upper_done:
-    ret
-
-; Carry set when the zero-terminated strings at DS:SI and DS:DI match.
-strcmp:
-    push ax
-.next:
-    lodsb
-    cmp al, [di]
-    jne .no
-    inc di
-    test al, al
-    jnz .next
+    mov ax, 0001h
     stc
-    pop ax
-    ret
-.no:
-    clc
-    pop ax
-    ret
+    jmp .return
 
-banner db 'Flatkernel DOS-compatible x86 system', 13, 10, 0
-help_hint db 'Type HELP for commands.', 13, 10, 0
-prompt db 'A:\>', 0
-crlf db 13, 10, 0
-cmd_help db 'HELP', 0
-cmd_ver db 'VER', 0
-cmd_cls db 'CLS', 0
-cmd_reboot db 'REBOOT', 0
-help_text db 'HELP  show commands', 13, 10
-          db 'VER   show version', 13, 10
-          db 'CLS   clear screen', 13, 10
-          db 'REBOOT restart machine', 13, 10, 0
-version_text db 'Flatkernel 0.1.0 (16-bit real mode)', 13, 10, 0
-unknown_msg db 'Bad command or file name.', 13, 10, 0
-input_buffer rb 64
+.write_char:
+    mov al, dl
+    mov ah, 0Eh
+    xor bh, bh
+    int 10h
+    mov al, dl
+    clc
+    jmp .return
+
+.write_string:
+    mov si, dx
+.next_char:
+    lodsb
+    cmp al, '$'
+    je .string_done
+    mov ah, 0Eh
+    xor bh, bh
+    int 10h
+    jmp .next_char
+.string_done:
+    mov al, '$'
+    clc
+
+.return:
+    pop es
+    pop ds
+    pop bp
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    iret
